@@ -32,6 +32,7 @@ struct API {
     CameraSubmit submit = nullptr;
     CameraSubmitStream submit_stream = nullptr;
     CameraEpoch capture_epoch = nullptr;
+    CameraAdvanceEpoch advance_capture_epoch = nullptr;
     StockSubmit stock = nullptr;
     decltype(&ptj_submit_eye) eye = nullptr;
     int (*stats)(const PTJSource*, PTJStats*) = nullptr;
@@ -285,9 +286,11 @@ bool load_video() {
     RESOLVE(eye, "ptj_submit_eye")
     RESOLVE(submit_stream, "ptj_submit_stream") RESOLVE(stream_stats, "ptj_get_stream_stats")
     RESOLVE(capture_epoch, "ptj_capture_epoch")
+    RESOLVE(advance_capture_epoch, "ptj_advance_capture_epoch")
 #undef RESOLVE
     if (!api.start || !api.session_id || !api.submit || !api.stats || !api.stop || !api.destroy ||
-         !api.stock || !api.eye || !api.submit_stream || !api.stream_stats || !api.capture_epoch) {
+         !api.stock || !api.eye || !api.submit_stream || !api.stream_stats || !api.capture_epoch ||
+         !api.advance_capture_epoch) {
         set_error(-2, "video C ABI exports missing"); dlclose(video_library); video_library = nullptr; return false;
     }
     return true;
@@ -308,6 +311,23 @@ void stop_video(const char* stopped_state = "stopped") {
     // Keep the video DSO and disabled hook resident. Never dlclose from a callback.
     state = stopped_state;
 }
+bool bind_main_payload_sinks() {
+    if (!video || stock_sink_registered) return false;
+    void* main_payload = dlopen("libpicoet_hook.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!main_payload) return false;
+    set_stock_sink = reinterpret_cast<decltype(set_stock_sink)>(dlsym(main_payload, "picoet_set_stock_sink"));
+    set_eye_sink = reinterpret_cast<decltype(set_eye_sink)>(dlsym(main_payload, "picoet_set_eye_sink"));
+    auto identity_version = reinterpret_cast<uint32_t (*)()>(dlsym(main_payload, "picoet_stock_input_identity_version"));
+    stock_input_identity_supported = identity_version && identity_version() == 1;
+    dlclose(main_payload); // The installed main payload remains resident.
+    bridge().set_audited(hook_status == 1 && stock_input_identity_supported);
+    if (set_stock_sink) {
+        set_stock_sink(stock_callback, nullptr);
+        stock_sink_registered = true;
+    }
+    if (set_eye_sink) set_eye_sink(eye_callback, video);
+    return stock_sink_registered;
+}
 void start_video() {
     if (video) { set_error(-3, "already started; stop before creating another owner"); return; }
     state = "starting";
@@ -319,22 +339,10 @@ void start_video() {
     for (auto& stream : stream_stats) stream = {};
     ++starts;
     // Existing main payload owns inference; no second inference/camera tool.
-    void* main_payload = dlopen("libpicoet_hook.so", RTLD_NOW | RTLD_NOLOAD);
-    if (main_payload) {
-        set_stock_sink = reinterpret_cast<decltype(set_stock_sink)>(dlsym(main_payload, "picoet_set_stock_sink"));
-        set_eye_sink = reinterpret_cast<decltype(set_eye_sink)>(dlsym(main_payload, "picoet_set_eye_sink"));
-        auto identity_version = reinterpret_cast<uint32_t (*)()>(dlsym(main_payload, "picoet_stock_input_identity_version"));
-        stock_input_identity_supported = identity_version && identity_version() == 1;
-        dlclose(main_payload); // The installed main payload remains resident.
-    }
     bridge().arm(video, api.session_id(video), api.submit, api.stock, start_ticks,
-                 hook_status == 1 && stock_input_identity_supported, api.submit_stream, api.capture_epoch);
-    if (set_stock_sink) {
-        set_stock_sink(stock_callback, nullptr);
-        stock_sink_registered = true;
-    }
-    else log("stock labels unavailable: main payload has no stock sink");
-    if (set_eye_sink) set_eye_sink(eye_callback, video);
+                 false, api.submit_stream, api.capture_epoch, api.advance_capture_epoch);
+    if (!bind_main_payload_sinks())
+        log("stock labels unavailable: main payload not loaded or has no stock sink");
     state = "armed";
 }
 bool commands() {
@@ -412,6 +420,10 @@ void* control(void*) {
     for (;;) {
         bool dirty = !published;
         if (start_ticks && commands()) dirty = true;
+        if (video && !stock_sink_registered && bind_main_payload_sinks()) {
+            log("stock labels sink bound after main payload load");
+            dirty = true;
+        }
         if (video && bridge().identity_fault()) {
             stop_video("identity_fault");
             set_error(-4, "camera identity/sensor regressed; explicit start required for new owner");

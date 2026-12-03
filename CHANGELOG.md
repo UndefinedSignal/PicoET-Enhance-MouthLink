@@ -2,6 +2,92 @@
 
 English | [简体中文](CHANGELOG_zh.md)
 
+## [2.8.2-ml6] - 2026-12-03
+
+Fork release (PicoET-Enhance-MouthLink): upstream 2.8.2 plus MouthLink ml6 (MouthLink RAW source and the mouth IR switch). With MouthLink off and the mouth IR on (the defaults) the module behaves exactly like upstream 2.8.2.
+
+### Features
+- Merged upstream 2.6.2 through 2.8.2: Module Settings tab with feature toggles, eye/mouth rates and SNPE NPU profiles, LAN streaming resilience, Rust + Tauri v2 PC Studio, warm-dark UI. `picoet.sh` keeps `module-status` and `apply-module` next to `mouthlink-on|mouthlink-off|mouthlink-allow` and `mouthled-on|mouthled-off`; `status` reports both sets of fields.
+
+### Fixed
+- The MouthLink control port file is read by its own parser (1..65535). Upstream's frequency reader now clamps values to 90, which would have turned a saved port 9040 into 90.
+
+### Notes & Caveats
+- `versionCode` is 35. PC Studio reports `2.8.2-ml6` and checks this fork's releases for updates.
+- MouthLink copies mouth frames before the rate gate, so its frames keep the camera rate whatever the Module tab's mouth rate is. STOCK labels follow the stock mouth output and come only at the mouth rate: record training sessions at 90 Hz (Full rate preset), or fewer frames carry labels.
+- Applying module settings restarts tracking, like `mouthlink-on`; the MouthLink and mouth IR settings are kept.
+
+## [2.8.2] - 2026-12-03
+
+### Fixed
+- **Headset LAN streaming resilience under heavy Wi-Fi load**: Prevented false disconnects during high-bitrate Virtual Desktop streaming (300–500 Mbps). `ptj_ipc_daemon` now monitors kernel send-queue depth (`TIOCOUTQ`), drops superseded frames before writing to a congested socket, expands `SO_SNDBUF` to 256 KB with a 5 s send timeout, offloads `LABELS`/`EYES` writes to a dedicated writer thread, polls closed stock subscribers immediately while preserving healthy incumbents, and holds the tracking lease for a 5 s grace period on disconnects so fast reconnects avoid cold-restarting the headset cameras.
+- **PC Studio automatic reconnection & Cymple eye relay hardening**: `Runtime` and `CympleEyeRelay` now automatically reconnect with exponential backoff (0.5–5 s) and cancellable, identity-verified LAN rediscovery (strictly matching session identity without switching to a different headset). Single corrupt JPEG frames no longer terminate the live preview session, `sync_clock` tolerates transient `PING` drops while failing fast on unreachable hosts, and Cymple eye streams coordinate endpoint migration under a shared generation with persistent UDP error recovery.
+- **LAN discovery, update checker, tray behavior & portable packaging**: Added directed subnet broadcast per physical network interface with bounded UDP flood protection so headset discovery works reliably alongside VPN TUN routes; hardened the GitHub Releases update checker with SemVer build-metadata handling, HTTPS-only URL validation, 2 MB response caps, and bounded pagination; updated window close to exit cleanly when idle and minimize to the system tray only while preview or Cymple eye relay is active (with main-thread dynamic tray state); and wrapped portable ZIP releases in a top-level `PicoET-PC-Studio/` folder.
+- **Warm-dark UI & icon refresh across headset panel and PC Studio**: Unified both the on-headset **PicoET-Enhance** companion app and **PicoET PC Studio** on the warm-dark visual language and updated app icon, and cleared PICO Dock's icon cache during Magisk installation so upgrades display the new icon immediately.
+
+### Notes & Caveats
+- `versionCode` is 34. The `PTJIPC5` shared-memory layout, `PTJ1` / `PSL1` / `PSE1` wire protocols, eye/mouth hooks, and companion app settings are unchanged; existing preferences survive upgrades.
+- Both the headset Magisk module and PC Studio are updated in `v2.8.2`; update both sides for full Wi-Fi jitter tolerance and automatic reconnect recovery.
+
+## [2.8.1] - 2026-11-30
+
+### Fixed
+- **Headset mouth camera recovery across sleep, wake, and mode switches**: Putting the headset on or crossing sleep/wake cycles while PC Studio stays connected no longer leaves the mouth camera black. When the tracking service clears client leases on sleep (`bySleep=1`) or wakes into 2-eye `320000`-byte mode, `ptj_ipc_daemon` detects the stalled 3-camera stream and reasserts the `StartAlgorithm` lease automatically, while preserving `STOP` cleanup if a reassert fails or races with shutdown.
+- **External `camera5` reopen handling without permanent `identity_fault`**: Reopening `camera5` outside a daemon-initiated start resets the vendor HAL frame counter to `1` while the hardware sensor clock continues advancing. `CameraBridge` now confirms genuine reopens across two ascending frames (validated against physical frame-period bounds) and advances the shared `capture_epoch` via `ptj_advance_capture_epoch`, instead of permanently stopping video with `identity_fault`. Each frame also binds its `capture_epoch` into `PTJMeta.reserved` so delayed callbacks from a previous epoch cannot poison any stream's deduplication cursor.
+- **PC Studio in-session camera restart ordering**: `SourceOrder::accept` now accepts confirmed camera counter resets within the same `session_id` when hardware sensor timestamps advance consistently with physical frame intervals, while continuing to reject out-of-order regressions, high-sequence duplicates, and zero sequence numbers.
+
+### Notes & Caveats
+- `versionCode` is 33. The `PTJIPC5` shared-memory layout, `PTJ1` / `PSL1` / `PSE1` wire protocols, eye/mouth hooks, and companion app settings are unchanged; existing preferences survive upgrades.
+- Both the headset Magisk module and PC Studio are updated in `v2.8.1`; update both sides to pick up the paired sleep/wake and camera-reopen recovery fixes.
+
+## [2.8.0] - 2026-11-29
+
+### Features
+- **On-headset Module Settings tab**: Added a top-level **Module** tab to the rootless **PicoET-Enhance** companion app (`dev.pico.etenhance`) alongside **LAN Broadcast** and **Post-processing**. It shows live `pxreyetrackingservice` readiness, applied mode, active tracking client count, and lets you change module settings without a reboot.
+- **Independent feature toggles**:
+  - **Real pupil diameter** (`/data/local/tmp/picoet-gate`): Independently enables or disables the service-local `isBusinessDev -> 1` gate while keeping enhancement mode, custom tracking rates, NPU profile, and post-processing active.
+  - **Independent left & right eye expressions** (`/data/local/tmp/picoet-independent-eyes`): Independently enables or disables cross-eye decoupling on blink, eye look, eye wide, and brows. Turning it off runs PICO's stock cross-eye blending while retaining custom rates, NPU profile, real pupil diameter, and post-processing.
+- **Eye/mouth target frequency & SNPE NPU profile controls**:
+  - Adjust eye and mouth target rates (`1–90 Hz`) with quick presets (`24` / `45` / `60` / `72` / `90 Hz`), sliders, `◀` / `▶` fine steps, and tap-to-type exact input (mouth rate automatically capped at eye rate).
+  - Select any of the 9 SNPE 1.61.0.3616 `PerformanceProfile_t` levels (`low_power_saver`, `power_saver`, `high_power_saver`, `low_balanced`, `balanced`, `high_performance`, `sustained_high_performance`, `burst`, `system_settings`), persisted in `/data/local/tmp/picoet-npu-profile`.
+  - Added three quick presets — **Full rate (default)** (`90 / 90 Hz · Low balanced`), **Balanced battery** (`60 / 45 Hz · High power saver`), and **Stock battery** (`24 / 24 Hz · Low power (stock)`) — that preserve your feature toggle states, plus a **Defaults** reset button.
+- **CLI & runtime state schema 4**: Added `picoet-config module-read|module-check|module-write` and `picoet.sh module-status|apply-module`, upgraded the atomic runtime state report to schema 4 (keeping backward compatibility with schema 2 and 3), and isolated mailbox requests into dedicated lanes (`control/`, `control/camera/`, `control/module/`).
+
+### Design Rationale
+- **Default NPU profile changed to `low_balanced` (8)**: Disassembly of PICO OS 5.13.7's `/system/lib64/libSNPE.so` (1.61.0.3616) and live `npu_user_driver` logs show that `low_balanced` (8) and `balanced` (0) both map to HTA `NPU_MODE_4`, while `low_balanced` requests a lighter Hexagon DSP power vote. In 2700-frame dual-90 Hz eye/mouth + native ET replay on PICO 4 Pro, `low_balanced` sustained 90.0 Hz with zero drops, matching `balanced` at steady temperature.
+- **Balanced battery preset uses `high_power_saver` (7)**: Dropping below `NPU_MODE_4` to `high_power_saver` (`NPU_MODE_3`) pushes p95 frame time to ~15.5 ms — too tight for 90 Hz (where it starves native ET), but comfortably inside 60 Hz (16.67 ms), giving a genuine HTA clock reduction alongside lower tracking rates.
+- **Atomic multi-file staging with rollback**: Applying module settings validates all parameters first, stages temporary files in `/data/local/tmp` before atomic rename, and rolls back previous settings if `--save-mode` fails.
+
+### Notes & Caveats
+- `versionCode` is 32. Existing saved mode, post-processing, camera, and custom rate files survive upgrades; installs without `/data/local/tmp/picoet-npu-profile` automatically use the new `low_balanced` default.
+- Stop **PicoFacialBridge** and any other tracking clients before tapping **Apply**; applying settings restarts `pxreyetrackingservice` cleanly without rebooting the headset.
+- PC Studio has no functional changes from `v2.7.0` (version bumped to `2.8.0` to stay aligned with the module release).
+
+## [2.7.0] - 2026-11-27
+
+### Changed
+- **PC Studio rewritten in Rust + Tauri v2**: replaced the Python + PyInstaller bundle and local `127.0.0.1:8787` HTTP server / Edge app window with a single native Windows executable (`~4.5 MB`, down from `69` files / `~45 MB`). Camera preview, headset discovery, Cymple dual-eye UDP relay, settings, and update checks now communicate over Tauri v2 binary IPC with zero bound local ports.
+- **Native system tray & single-instance lifecycle**: closing the PC Studio window minimizes it to the Windows system tray so Cymple eye forwarding keeps streaming uninterrupted at 90 Hz. Launching the app again or clicking the tray icon restores the existing window cleanly without offline/preview error flashes; exiting via the tray menu, top-bar **Quit**, or `--stop` stops all streams and exits immediately.
+- **Installer & portable upgrade polish**: upgrading over legacy Python/PyInstaller `v2.6.x` installs stops any running legacy or Tauri instance, automatically removes old `_internal/` and `pc-studio/` directories, preserves `%LOCALAPPDATA%\PicoET-PC-Studio\user-data\` settings, and checks for the Microsoft Edge WebView2 Runtime. The portable archive includes `user-data/.portable` so portable settings stay next to the executable.
+- **Documentation & protocol helpers**: refreshed EN/ZH `README`, `CAMERA-PROTOCOL`, `magisk-picoet-enhance/README`, and `THIRD_PARTY_NOTICES.md` for the Rust + Tauri v2 desktop app; moved standalone Python protocol/discovery helpers for native host tests into `camera-source/checks/protocol_client.py`.
+
+### Notes & Caveats
+- `versionCode` is 31. Headset native hooks, tracking, post-processing, companion app behavior, and LAN camera wire protocols (`PTJ1`/`PTC1`/`PSL1`/`PSE1`) are unchanged from `v2.6.2`; existing `v2.6.2` headset installs do not need to be reflashed solely for PC Studio `v2.7.0`.
+- PC Studio requires Windows 10/11 (x64) with the Microsoft Edge WebView2 Runtime.
+
+## [2.6.2] - 2026-11-26
+
+### Fixed
+- **Headset stream reconnects & blackout prevention**: pass per-frame `capture_epoch` from the camera shim to `ptj_ipc_daemon` so `core.cpp` resets sequence state right when a reopened camera starts a new epoch, and check subscriber/generation before updating `last_seen_seq` so stale tail frames no longer cause blackouts on fast reconnects.
+- **Headset Wi-Fi jitter, half-open sockets & single-slot recovery**: raise the daemon's default JPEG/MJPEG write deadline to 1200 ms with a 128 KB send buffer (keeping `LABELS`/`EYES` writes bounded to 100 ms per batch and checking remaining budget before popping records); add Linux `TCP_USER_TIMEOUT` (15 s) alongside TCP keepalive so dead half-open sockets clear promptly; probe and reap closed sockets before rejecting reconnects on `LABELS`, `EYES`, `PAIR`, and full 8-client image slots; replace blocking command/HTTP handshakes with a bounded non-blocking pending list so stalled clients cannot stall `server_loop`; retry `poll()` `EINTR` in `write_all`; and stop all three cores concurrently with tracking release to stay well within the 2 s stop acknowledgement window.
+- **Headset late hook binding, tracking lease & service control**: auto-bind `libpicoet_hook.so` stock/eye result sinks on the camera control loop if the main hook attaches after camera startup; retry failed Binder STOP calls every 2 s and refresh dead Binder handles in `TrackingDemand`; make `camera_service` result synchronization idempotent without latching permanent failure on transient wake timeouts; and detect live unattached daemons by PID/start time on stop.
+- **PC Studio keepalive detection, post-sleep clock resync & Cymple eye relay**: distinguish local read timeouts from OS TCP keepalive death (`WSAETIMEDOUT` 10060 / `ETIMEDOUT`) in `wire.py` and `stock.py` (`IdleStreamTimeout` / `IdleStockTimeout`) so dead sockets never spin at 100% CPU; immediately re-sync clocks after headset suspend/wake instead of dropping frames as stale for up to 10 s; make `CympleEyeRelay` connections cancellable via `connect_cancellable`, add 0.5–5 s exponential backoff on both `END` and errors, guard `start()`/`stop()` races during discovery, and validate JPEG frames.
+- **PC Studio HTTP server, discovery & web UI**: pin static web asset MIME types against Windows registry overrides, enable `daemon_threads`, suppress broken-pipe preview write errors, avoid unbounded headless log buffers, raise discovery verification timeout to 1.0 s, and fix `#preview-camera` snapping back to mouth when stopped, sticky `previewError` placeholders, duplicate relay/top-bar error banners, offline-threshold flicker, and missing Windows socket error messages.
+
+### Notes & Caveats
+- `versionCode` is 30. The `PTJIPC5` IPC layout, eye/mouth tracking, post-processing settings, presets, and LAN camera wire protocols are unchanged (`CAMERA-PROTOCOL.md` now documents the `PSL1` wire layout and connection lifecycle rules). Upgrading preserves existing module and companion-app preferences.
+- Both the headset Magisk module and PC Studio are updated in `v2.6.2`; updating both is recommended to pick up the paired headset and PC Studio stream-stability fixes.
+
 ## [2.6.1-ml6] - 2026-11-23
 
 Fork release (PicoET-Enhance-MouthLink): 2.6.1-ml5 plus a switch for the mouth camera's IR LEDs.

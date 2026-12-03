@@ -127,6 +127,10 @@ class Module:
         self.lib.ptj_get_stats.argtypes = [C.c_void_p, C.POINTER(Stats)]
         self.lib.ptj_get_stats.restype = C.c_int
         self.lib.ptj_get_stream_stats.argtypes = [C.c_void_p, C.c_uint32, C.POINTER(Stats)]
+        self.lib.ptj_capture_epoch.argtypes = [C.c_void_p]
+        self.lib.ptj_capture_epoch.restype = C.c_uint64
+        self.lib.ptj_advance_capture_epoch.argtypes = [C.c_void_p]
+        self.lib.ptj_advance_capture_epoch.restype = C.c_uint64
         self.lib.ptj_stop.argtypes = [C.c_void_p]
         self.lib.ptj_destroy.argtypes = [C.c_void_p]
         self.sources = []
@@ -340,6 +344,60 @@ class IPCTests(unittest.TestCase):
         self.assertEqual(source.submit(meta=source.meta(1)), 0)
         self.assertEqual(packet(new)[0]['source_seq'], 1)
         self.assertEqual(source.submit(meta=source.meta(1), address=1), 2)
+
+    def test_capture_epoch_advancing_while_subscribed_resets_core_dedup(self):
+        rt = self.runtime()
+        source = rt.source()
+        first = rt.connect()
+        self.assertEqual(source.submit(meta=source.meta(100)), 0)
+        self.assertEqual(packet(first)[0]['source_seq'], 100)
+        second = rt.connect()
+        wait(lambda: source.stats()['connected'] == 2)
+        rt.module.fixture(25)
+        self.assertEqual(source.submit(meta=source.meta(1)), 0)
+        self.assertEqual(packet(first)[0]['source_seq'], 1)
+        self.assertEqual(packet(second)[0]['source_seq'], 1)
+        self.assertEqual(source.submit(meta=source.meta(1), address=1), 2)
+
+    def test_ptj_advance_capture_epoch_resets_shim_and_core_dedup(self):
+        rt = self.runtime()
+        source = rt.source()
+        client = rt.connect()
+        self.assertEqual(source.submit(meta=source.meta(500)), 0)
+        self.assertEqual(packet(client)[0]['source_seq'], 500)
+        before = rt.module.lib.ptj_capture_epoch(source.handle)
+        after = rt.module.lib.ptj_advance_capture_epoch(source.handle)
+        self.assertEqual(after, before + 1)
+        self.assertEqual(source.submit(meta=source.meta(1)), 0)
+        self.assertEqual(packet(client)[0]['source_seq'], 1)
+        self.assertEqual(source.submit(meta=source.meta(1), address=1), 2)
+
+    def test_stale_epoch_inflight_submit_cannot_poison_new_epoch_streams(self):
+        rt = self.runtime()
+        source = rt.source()
+        clients = [rt.connect(stream=stream) for stream in range(3)]
+        epoch1 = rt.module.lib.ptj_advance_capture_epoch(source.handle)
+        m500 = source.meta(500)
+        m500.reserved = epoch1
+        self.assertEqual(source.submit(meta=m500, stream=0), 0)
+        self.assertEqual(packet(clients[0])[0]['source_seq'], 500)
+
+        epoch2 = rt.module.lib.ptj_advance_capture_epoch(source.handle)
+        m1 = source.meta(1)
+        m1.reserved = epoch2
+        for stream in range(3):
+            self.assertEqual(source.submit(meta=m1, stream=stream), 0)
+            self.assertEqual(packet(clients[stream])[0]['source_seq'], 1)
+
+        # Delayed old-epoch callback (seq=500, epoch1) must be rejected without raising new-epoch cursor.
+        for stream in range(3):
+            self.assertEqual(source.submit(meta=m500, stream=stream), 2)
+
+        m2 = source.meta(2)
+        m2.reserved = epoch2
+        for stream in range(3):
+            self.assertEqual(source.submit(meta=m2, stream=stream), 0)
+            self.assertEqual(packet(clients[stream])[0]['source_seq'], 2)
 
     def test_04_pair_strided_lane_copy_meta_and_capture_timestamp(self):
         rt = self.runtime()
@@ -819,6 +877,16 @@ class IPCTests(unittest.TestCase):
         self.assertEqual(s.submit(), 0)
         h, _ = packet(sock)
         self.assertEqual(h['session_id'], s.session)
+
+    def test_28_idle_stop_completes_quickly_within_stop_ack_budget(self):
+        rt = self.runtime()
+        s = rt.source()
+        started = time.perf_counter()
+        s.stop()
+        elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 0.8)
+        self.assertEqual(rt.module.shim_status()['state'], 'stopped_acknowledged')
+        self.assertEqual(rt.module.probe()['stop_ack'], 1)
 
 
 if __name__ == '__main__':

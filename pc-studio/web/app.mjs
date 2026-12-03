@@ -73,6 +73,128 @@ const LABELS = {
 const display = x => x == null || x === "" ? "—" : String(x);
 const fixed = (x, n = 1) => x != null && Number.isFinite(Number(x)) ? Number(x).toFixed(n) : "—";
 
+function jsonResponse(data, status = 200) {
+  const payload = data === undefined ? "" : JSON.stringify(data);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async text() { return payload; },
+    async json() { return payload ? JSON.parse(payload) : null; },
+  };
+}
+
+function invokeWithSignal(tauriCore, command, args, signal) {
+  if (signal?.aborted) {
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    return Promise.reject(err);
+  }
+  const promise = args === undefined ? tauriCore.invoke(command) : tauriCore.invoke(command, args);
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      reject(err);
+    };
+    signal.addEventListener("abort", onAbort, {once: true});
+    Promise.resolve(promise).then(
+      value => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      error => { signal.removeEventListener("abort", onAbort); reject(error); },
+    );
+  });
+}
+
+export function createTauriFetcher(tauriCore) {
+  if (!tauriCore || typeof tauriCore.invoke !== "function") {
+    throw new TypeError("tauriCore.invoke is required");
+  }
+  return async function tauriFetch(path, opts = {}) {
+    const method = String(opts.method || "GET").toUpperCase();
+    const url = new URL(path, "http://tauri.local");
+    const pathname = url.pathname;
+    const params = url.searchParams;
+    const parseBody = () => {
+      if (opts.body == null || opts.body === "") return {};
+      return typeof opts.body === "string" ? JSON.parse(opts.body) : opts.body;
+    };
+    const run = async (command, args) => {
+      try {
+        const result = await invokeWithSignal(tauriCore, command, args, opts.signal);
+        return jsonResponse(result, 200);
+      } catch (err) {
+        if (err?.name === "AbortError") throw err;
+        return {
+          ok: false,
+          status: 400,
+          async text() { return JSON.stringify({error: String(err)}); },
+        };
+      }
+    };
+
+    if (method === "GET" && pathname === "/api/status") return run("get_status");
+    if (method === "GET" && pathname === "/api/config") return run("get_config");
+    if (method === "POST" && pathname === "/api/config") return run("set_config", {changes: parseBody()});
+    if (method === "POST" && pathname === "/api/start") return run("start_camera", {payload: parseBody()});
+    if (method === "POST" && pathname === "/api/stop") return run("stop_camera");
+    if (method === "GET" && pathname === "/api/discovery") {
+      const rawHost = params.get("host");
+      const rawPort = params.get("port");
+      const host = rawHost && rawHost.trim() ? rawHost.trim() : null;
+      const parsedPort = rawPort != null && rawPort.trim() !== "" ? Number(rawPort) : null;
+      const port = Number.isInteger(parsedPort) ? parsedPort : null;
+      return run("discover_sources", {host, port});
+    }
+    if (method === "POST" && pathname === "/api/cymple-relay") return run("cymple_relay_action", {payload: parseBody()});
+    if (method === "GET" && pathname === "/api/update-check") {
+      const rawForce = params.get("force");
+      const force = rawForce === "1" || rawForce === "true";
+      return run("check_updates", {force});
+    }
+    if (method === "POST" && pathname === "/api/shutdown") return run("quit_app");
+    if (method === "GET" && pathname === "/api/preview.jpg") {
+      try {
+        const raw = await invokeWithSignal(tauriCore, "get_preview_frame", undefined, opts.signal);
+        const bytes = raw instanceof Uint8Array
+          ? raw
+          : raw instanceof ArrayBuffer
+            ? new Uint8Array(raw)
+            : ArrayBuffer.isView(raw)
+              ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+              : Array.isArray(raw)
+                ? new Uint8Array(raw)
+                : new Uint8Array(0);
+        if (bytes.byteLength === 0) {
+          return {
+            ok: true,
+            status: 204,
+            async blob() { return new Blob([], {type: "image/jpeg"}); },
+            async text() { return ""; },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          async blob() { return new Blob([bytes], {type: "image/jpeg"}); },
+          async text() { return ""; },
+        };
+      } catch (err) {
+        if (err?.name === "AbortError") throw err;
+        return {
+          ok: false,
+          status: 400,
+          async text() { return JSON.stringify({error: String(err)}); },
+        };
+      }
+    }
+    return {
+      ok: false,
+      status: 404,
+      async text() { return JSON.stringify({error: `Unknown route: ${method} ${pathname}`}); },
+    };
+  };
+}
+
 export async function requestJson(fetcher, path, body, timeoutMs = 3500) {
   const method = body === undefined ? "GET" : "POST", controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -97,7 +219,7 @@ export async function requestJson(fetcher, path, body, timeoutMs = 3500) {
 }
 
 export function deriveView(status, online, ageMs = 0) {
-  const running = status?.running === true, current = online && ageMs < 1500;
+  const running = status?.running === true, current = online && ageMs < 4000;
   const connection = status?.connected === true;
   const video = current && running && connection && status?.metrics?.video_fresh === true;
   return {
@@ -111,7 +233,34 @@ export function deriveView(status, online, ageMs = 0) {
 export function createApp(doc, options = {}) {
   const fetcher = options.fetch ?? globalThis.fetch.bind(globalThis), timers = options.timers ?? globalThis;
   const now = options.now ?? Date.now, urls = options.urlApi ?? globalThis.URL, storage = options.storage;
-  const navigation = options.navigation;
+  const navigation = options.navigation, tauriCore = options.tauriCore;
+  function syncTrayLanguage(language) {
+    try {
+      const p = tauriCore?.invoke?.("set_tray_language", {language});
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {}
+  }
+  function isSafeExternalUrl(href) {
+    if (typeof href !== "string") return false;
+    const trimmed = href.trim();
+    if (!/^https:\/\//i.test(trimmed) || trimmed.length <= 8 || trimmed[8] === "/") return false;
+    if (/[\u0000-\u001f\u007f\s"\\]/.test(trimmed)) return false;
+    return true;
+  }
+  function wireExternalLink(link, href) {
+    if (!tauriCore?.invoke || !isSafeExternalUrl(href)) return;
+    const open = event => {
+      event?.preventDefault?.();
+      try {
+        const p = tauriCore.invoke("open_external_url", {url: href});
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch {}
+    };
+    link.addEventListener("click", open);
+    link.addEventListener("auxclick", event => {
+      if (event?.button === 1) open(event);
+    });
+  }
   const get = id => doc.getElementById(id), state = {
     language: initialLanguage(storage, options.languages ?? []),
     config: null,
@@ -123,6 +272,7 @@ export function createApp(doc, options = {}) {
     error: "",
     errorKey: "",
     polling: false,
+    pollPromise: null,
     pollError: "",
     destroyed: false,
     stoppedByUser: false,
@@ -139,6 +289,8 @@ export function createApp(doc, options = {}) {
     discoveryDone: false,
     discoveryKey: "",
     selectedHeadset: "",
+    headsetCleared: false,
+    cameraPicked: false,
     page: routePage(navigation?.location.hash),
     relayDirty: false,
     relayPortsManual: false,
@@ -178,12 +330,22 @@ export function createApp(doc, options = {}) {
     const formMouth = Number(get("headset_port").value) || 45681;
     const formLeft = Number(get("eye_left_port").value) || 45682;
     const formRight = Number(get("eye_right_port").value) || 45683;
+    const liveTarget = state.status?.running ? state.status?.active_target : null;
+    if (liveTarget?.headset_host) {
+      return {
+        kind: "active",
+        host: liveTarget.headset_host,
+        mouthPort: liveTarget.headset_port || formMouth,
+        leftPort: liveTarget.eye_left_port || formLeft,
+        rightPort: liveTarget.eye_right_port || formRight,
+      };
+    }
     const selected = state.selectedHeadset;
     if (selected && selected !== "manual") {
       const device = state.discovered.find(d => `${d.host}:${d.port}` === selected);
       if (device) return {kind: "discovered", host: device.host, ...discoveredPorts(device)};
     }
-    if (manualHost && (selected === "manual" || !selected)) {
+    if (manualHost && !state.headsetCleared && (selected === "manual" || !selected)) {
       const matched = state.discovered.some(d => d.host === manualHost && d.port === formMouth);
       return {kind: matched ? "discovered" : "manual", host: manualHost, mouthPort: formMouth, leftPort: formLeft, rightPort: formRight};
     }
@@ -206,14 +368,29 @@ export function createApp(doc, options = {}) {
     const notesEl = get("update-notes"), linksEl = get("update-links");
     if (info.error) {
       get("update-message").textContent = `${t("updateFailed")} ${info.error}`;
-      notesEl.hidden = true;
-      notesEl.replaceChildren();
-      linksEl.replaceChildren();
+      if (state.updateKey !== "error") {
+        state.updateKey = "error";
+        notesEl.hidden = true;
+        notesEl.replaceChildren();
+        linksEl.replaceChildren();
+      }
       return;
     }
+    const addLink = (href, labelKey, primary = false) => {
+      if (!isSafeExternalUrl(href)) return;
+      const safeHref = href.trim();
+      const link = doc.createElement("a");
+      link.setAttribute("href", safeHref);
+      link.setAttribute("target", "_blank");
+      link.setAttribute("rel", "noopener noreferrer");
+      if (primary) link.setAttribute("class", "primary-link");
+      link.textContent = t(labelKey);
+      wireExternalLink(link, safeHref);
+      linksEl.append(link);
+    };
     if (info.update_available) {
       get("update-message").textContent = `${t("updateAvailable")} v${info.latest_version} (${t("updateCurrent")}: v${info.current_version})`;
-      const key = JSON.stringify([state.language, info.latest_version, info.notes, info.installer_url, info.portable_url, info.module_url, info.release_url]);
+      const key = JSON.stringify(["available", state.language, info.latest_version, info.notes, info.installer_url, info.portable_url, info.module_url, info.release_url]);
       if (key !== state.updateKey) {
         state.updateKey = key;
         notesEl.replaceChildren();
@@ -224,16 +401,6 @@ export function createApp(doc, options = {}) {
         }
         notesEl.hidden = !(info.notes?.length);
         linksEl.replaceChildren();
-        const addLink = (href, labelKey, primary = false) => {
-          if (!href) return;
-          const link = doc.createElement("a");
-          link.setAttribute("href", href);
-          link.setAttribute("target", "_blank");
-          link.setAttribute("rel", "noopener noreferrer");
-          if (primary) link.setAttribute("class", "primary-link");
-          link.textContent = t(labelKey);
-          linksEl.append(link);
-        };
         addLink(info.installer_url, "downloadInstaller", true);
         addLink(info.portable_url, "downloadPortable");
         addLink(info.module_url, "downloadModule");
@@ -242,18 +409,14 @@ export function createApp(doc, options = {}) {
       return;
     }
     get("update-message").textContent = `${t("updateUpToDate")} v${info.current_version}`;
-    notesEl.hidden = true;
-    notesEl.replaceChildren();
-    linksEl.replaceChildren();
-    if (info.release_url) {
-      const link = doc.createElement("a");
-      link.setAttribute("href", info.release_url);
-      link.setAttribute("target", "_blank");
-      link.setAttribute("rel", "noopener noreferrer");
-      link.textContent = t("openReleasePage");
-      linksEl.append(link);
+    const key = JSON.stringify(["uptodate", state.language, info.release_url]);
+    if (key !== state.updateKey) {
+      state.updateKey = key;
+      notesEl.hidden = true;
+      notesEl.replaceChildren();
+      linksEl.replaceChildren();
+      addLink(info.release_url, "openReleasePage");
     }
-    state.updateKey = "";
   }
 
   function renderPages() {
@@ -286,7 +449,7 @@ export function createApp(doc, options = {}) {
     let selected = "";
     if (discoveredValues.includes(state.selectedHeadset)) {
       selected = state.selectedHeadset;
-    } else if (manualHost && (state.selectedHeadset === "manual" || !state.selectedHeadset)) {
+    } else if (manualHost && !state.headsetCleared && (state.selectedHeadset === "manual" || !state.selectedHeadset)) {
       const match = state.discovered.find(d => d.host === manualHost && d.port === formMouth);
       selected = match ? `${match.host}:${match.port}` : "manual";
     }
@@ -308,7 +471,7 @@ export function createApp(doc, options = {}) {
     get("discover").disabled = state.discovering || !current.current || Boolean(state.busy) || current.running;
     get("headset-select").disabled = state.discovering || Boolean(state.busy) || current.running || !current.current;
     get("discovery-badge").textContent = t(
-      target.kind === "discovered" ? "headsetFound" : target.kind === "manual" ? "manualHeadset" : "autoDiscovery"
+      target.kind === "active" || target.kind === "discovered" ? "headsetFound" : target.kind === "manual" ? "manualHeadset" : "autoDiscovery"
     );
     get("discovery-info").textContent = state.discoveryError ? errorMessage(state.language, state.discoveryError) :
       t(state.discovering ? "discoverySearching" : state.discovered.length ? "discoveryFound" : state.discoveryDone ? "discoveryEmpty" : "discoveryHelp");
@@ -318,8 +481,8 @@ export function createApp(doc, options = {}) {
     state.config = config;
     if (!state.dirty) {
       for (const key of [...TEXT_FIELDS, ...NUMBER_FIELDS]) get(key).value = config[key] == null ? "" : String(config[key]);
-      get("preview-camera").value = config.preview_camera ?? "mouth";
-      if (config.headset_host && !state.selectedHeadset) state.selectedHeadset = "manual";
+      if (!state.cameraPicked) get("preview-camera").value = config.preview_camera ?? "mouth";
+      if (config.headset_host && !state.selectedHeadset && !state.headsetCleared) state.selectedHeadset = "manual";
     }
   }
 
@@ -349,12 +512,13 @@ export function createApp(doc, options = {}) {
   }
 
   function readCympleRelayOptions() {
+    const target = activeTarget();
     return {
-      headset_host: activeTarget().host,
+      headset_host: target.host,
       cymple_host: get("cymple-host").value.trim(),
       cymple_port: Number(get("cymple-port").value),
-      left_port: Number(get("cymple-left-port").value),
-      right_port: Number(get("cymple-right-port").value),
+      left_port: state.relayPortsManual ? Number(get("cymple-left-port").value) : target.leftPort,
+      right_port: state.relayPortsManual ? Number(get("cymple-right-port").value) : target.rightPort,
       left_rotate: Number(get("cymple-left-rotate").value),
       left_hflip: get("cymple-left-hflip").checked === true,
       left_vflip: get("cymple-left-vflip").checked === true,
@@ -416,7 +580,9 @@ export function createApp(doc, options = {}) {
     get("status").textContent = state.stoppedByUser ? t("serviceStopped") :
       t(state.busy || (!state.config && !state.pollError ? "loading" : current.key));
     get("status").setAttribute("data-state", state.stoppedByUser ? "offline" : current.key);
-    get("version-badge").textContent = `v${state.status?.version || "2.6.1"}`;
+    const versionText = state.status?.version ? `v${state.status.version}` : "";
+    get("version-badge").textContent = versionText;
+    get("version-badge").hidden = !versionText;
     get("camera-panel").setAttribute("data-live", String(current.video));
     get("service-state").textContent = t(current.current && !state.stoppedByUser ? "serviceOnline" : "serviceOffline");
     get("service-state").setAttribute("data-online", String(current.current && !state.stoppedByUser));
@@ -440,12 +606,13 @@ export function createApp(doc, options = {}) {
     const relayEyeErrors = ["eye_left", "eye_right"].map(k => state.status?.cymple_relay?.eyes?.[k]?.error).filter(Boolean);
     const technicalParts = [...new Set([error, state.discoveryError, state.relayError, state.status?.cymple_relay?.error, ...relayEyeErrors].filter(Boolean))];
     get("technical-error").textContent = technicalParts.join("\n\n") || "—";
+    const owner = `${state.status?.source?.session_id}/${state.status?.output_session_id}`;
+    if (owner !== state.previewOwner) { state.previewError = false; clearPreview(); state.previewOwner = owner; }
+    if (!current.running) state.previewError = false;
+    if (!current.video || state.busy || !get("preview-enabled").checked || state.stoppedByUser) clearPreview();
     const waitingIdle = Boolean(current.running && state.status?.connected && !current.video && get("preview-enabled").checked && !state.previewError);
     get("placeholder").textContent = t(!get("preview-enabled").checked ? "previewOff" : state.previewError ? "previewError" : waitingIdle ? "waitingHeadsetWake" : "noVideo");
     get("camera-empty-help").textContent = t(waitingIdle ? "cameraWakeHelp" : "cameraEmptyHelp");
-    const owner = `${state.status?.source?.session_id}/${state.status?.output_session_id}`;
-    if (owner !== state.previewOwner) { clearPreview(); state.previewOwner = owner; }
-    if (!current.video || state.busy || !get("preview-enabled").checked || state.stoppedByUser) clearPreview();
     const identity = value => typeof value === "number" && !Number.isSafeInteger(value) ? t("unsafeInteger") : display(value);
     const source = state.status?.source ?? {}, m = current.current ? state.status?.metrics ?? {} : {};
     get("source-info").textContent = `${identity(source.session_id)} / ${identity(source.source_seq)}`;
@@ -486,24 +653,34 @@ export function createApp(doc, options = {}) {
   }
 
   async function pollStatus() {
-    if (state.polling || state.busy || state.destroyed) return;
+    if (state.busy || state.destroyed) return;
+    if (state.pollPromise) return state.pollPromise;
     state.polling = true;
     const generation = state.generation;
-    try {
-      const status = await requestJson(fetcher, "/api/status");
-      if (generation !== state.generation || state.destroyed) return;
-      state.status = status;
-      applyConfig(status.config ?? await requestJson(fetcher, "/api/config"));
-      applyCympleRelay(status.cymple_relay);
-      state.online = true;
-      state.at = now();
-      state.pollError = "";
-    } catch (error) {
-      if (generation === state.generation && !state.destroyed) { state.online = false; state.pollError = error.message; }
-    } finally {
-      state.polling = false;
-      if (!state.destroyed) render();
-    }
+    const wasOnline = state.online;
+    const wasConnected = Boolean(state.status?.running && state.status?.connected);
+    const promise = (async () => {
+      try {
+        const status = await requestJson(fetcher, "/api/status");
+        if (generation !== state.generation || state.destroyed) return;
+        state.status = status;
+        applyConfig(status.config ?? await requestJson(fetcher, "/api/config"));
+        applyCympleRelay(status.cymple_relay);
+        state.online = true;
+        state.at = now();
+        state.pollError = "";
+        const isConnected = Boolean(status.running && status.connected && !status.last_error);
+        if (!wasOnline || (!wasConnected && isConnected)) state.error = "";
+      } catch (error) {
+        if (generation === state.generation && !state.destroyed) { state.online = false; state.pollError = error.message; }
+      } finally {
+        state.polling = false;
+        if (state.pollPromise === promise) state.pollPromise = null;
+        if (!state.destroyed) render();
+      }
+    })();
+    state.pollPromise = promise;
+    return promise;
   }
 
   function readForm() {
@@ -512,12 +689,14 @@ export function createApp(doc, options = {}) {
     return {...config, preview_camera: get("preview-camera").value || "mouth"};
   }
 
-  async function control(key, action) {
+  async function control(key, action, {reportError = true} = {}) {
     if (state.busy || state.destroyed) return;
     state.busy = key;
     state.generation++;
-    state.error = "";
-    state.errorKey = "";
+    if (reportError) {
+      state.error = "";
+      state.errorKey = "";
+    }
     render();
     try {
       await action();
@@ -528,7 +707,18 @@ export function createApp(doc, options = {}) {
       state.at = now();
       state.pollError = "";
     } catch (error) {
-      state.error = error.message;
+      if (reportError) state.error = error.message;
+      try {
+        const status = await requestJson(fetcher, "/api/status", undefined, 2000);
+        if (!state.destroyed) {
+          state.status = status;
+          applyConfig(status.config ?? state.config);
+          applyCympleRelay(status.cymple_relay);
+          state.online = true;
+          state.at = now();
+          state.pollError = "";
+        }
+      } catch {}
     } finally {
       state.busy = "";
       if (!state.destroyed) render();
@@ -538,6 +728,7 @@ export function createApp(doc, options = {}) {
   async function persistConfig() {
     const saved = await requestJson(fetcher, "/api/config", readForm(), 20000);
     state.dirty = false;
+    state.cameraPicked = false;
     applyConfig(saved);
   }
 
@@ -554,6 +745,7 @@ export function createApp(doc, options = {}) {
     if (get("capture").disabled || !validate("live")) return;
     const target = activeTarget();
     const camera = get("preview-camera").value || "mouth";
+    state.previewError = false;
     await control("starting", async () => {
       if (state.dirty) await persistConfig();
       await requestJson(fetcher, "/api/start", {
@@ -564,13 +756,20 @@ export function createApp(doc, options = {}) {
         eye_left_port: target.leftPort,
         eye_right_port: target.rightPort,
       }, 60000);
+      state.cameraPicked = false;
     });
   }
-  async function stop() { if (!get("stop").disabled) await control("stopping", () => requestJson(fetcher, "/api/stop", {}, 20000)); }
+  async function stop() {
+    if (get("stop").disabled) return;
+    state.previewError = false;
+    await control("stopping", () => requestJson(fetcher, "/api/stop", {}, 20000));
+  }
 
   async function switchCamera() {
     if (state.busy || state.destroyed) return;
+    state.previewError = false;
     if (!view().running) {
+      state.cameraPicked = true;
       state.errorKey = "";
       render();
       return;
@@ -589,6 +788,7 @@ export function createApp(doc, options = {}) {
         eye_left_port: target.leftPort,
         eye_right_port: target.rightPort,
       }, 60000);
+      state.cameraPicked = false;
     });
   }
 
@@ -613,7 +813,7 @@ export function createApp(doc, options = {}) {
         state.relayError = error.message;
         throw error;
       }
-    });
+    }, {reportError: false});
   }
 
   async function checkUpdates(manual = false) {
@@ -638,6 +838,7 @@ export function createApp(doc, options = {}) {
   async function quitService() {
     if (get("quit-service").disabled || state.destroyed) return;
     state.busy = "quittingService";
+    state.generation++;
     state.error = "";
     state.errorKey = "";
     render();
@@ -679,20 +880,74 @@ export function createApp(doc, options = {}) {
       if (generation === state.previewGeneration && !state.destroyed) { state.previewError = true; clearPreview(); render(); }
     } finally {
       timers.clearTimeout(timeout);
-      state.previewBusy = false;
-      state.previewAbort = null;
+      if (state.previewAbort === controller) {
+        state.previewBusy = false;
+        state.previewAbort = null;
+      }
     }
   }
 
-  function previewLoop() {
-    void refreshPreview();
-    if (!state.destroyed) state.previewTimer = timers.setTimeout(previewLoop, 1000 / Math.min(30, Math.max(1, state.config?.preview_fps ?? 10)));
+  function schedulePreview() {
+    if (state.destroyed || doc.hidden || state.previewTimer != null) return;
+    const delay = 1000 / Math.min(30, Math.max(1, state.config?.preview_fps ?? 10));
+    state.previewTimer = timers.setTimeout(previewLoop, delay);
   }
+
+  function previewLoop() {
+    state.previewTimer = null;
+    if (state.destroyed || doc.hidden) return;
+    void refreshPreview();
+    schedulePreview();
+  }
+
+  function startPreviewLoop() {
+    if (state.destroyed || doc.hidden || state.previewTimer != null) return;
+    previewLoop();
+  }
+
+  function startStatusInterval() {
+    if (state.destroyed || doc.hidden || state.interval != null) return;
+    state.interval = timers.setInterval(() => {
+      if (doc.hidden || state.destroyed) return;
+      render();
+      void pollStatus();
+    }, 500);
+  }
+
+  function pauseBackgroundLoops() {
+    if (state.interval != null) {
+      timers.clearInterval(state.interval);
+      state.interval = null;
+    }
+    if (state.previewTimer != null) {
+      timers.clearTimeout(state.previewTimer);
+      state.previewTimer = null;
+    }
+    state.previewGeneration++;
+    state.previewAbort?.abort();
+  }
+
+  const onVisibilityChange = () => {
+    if (state.destroyed) return;
+    if (doc.hidden) {
+      pauseBackgroundLoops();
+      return;
+    }
+    if (state.online) state.at = now();
+    return pollStatus().finally(() => {
+      if (!state.destroyed && !doc.hidden) {
+        startStatusInterval();
+        startPreviewLoop();
+      }
+    });
+  };
+  doc.addEventListener?.("visibilitychange", onVisibilityChange);
 
   function setLanguage(language) {
     if (!Object.hasOwn(messages, language)) return;
     state.language = language;
     try { storage?.setItem(LANGUAGE_KEY, language); } catch {}
+    syncTrayLanguage(language);
     render();
   }
 
@@ -703,6 +958,7 @@ export function createApp(doc, options = {}) {
       state.errorKey = "";
       if (!target || target.id === "headset_host") {
         const manualHost = get("headset_host").value.trim();
+        state.headsetCleared = false;
         state.selectedHeadset = manualHost ? "manual" : (
           state.discovered.length === 1 ? `${state.discovered[0].host}:${state.discovered[0].port}` : ""
         );
@@ -716,6 +972,7 @@ export function createApp(doc, options = {}) {
   get("headset-select").addEventListener("change", () => {
     const val = get("headset-select").value;
     state.selectedHeadset = val;
+    state.headsetCleared = val === "";
     const device = state.discovered.find(item => `${item.host}:${item.port}` === val);
     if (device) applyDiscoveredEyePorts(device);
     state.errorKey = "";
@@ -749,11 +1006,14 @@ export function createApp(doc, options = {}) {
   }
 
   async function init() {
+    syncTrayLanguage(state.language);
     render();
     await pollStatus();
     if (!state.destroyed) {
-      state.interval = timers.setInterval(() => { render(); void pollStatus(); }, 500);
-      previewLoop();
+      if (!doc.hidden) {
+        startStatusInterval();
+        startPreviewLoop();
+      }
       void checkUpdates(false);
       await discover();
     }
@@ -763,8 +1023,8 @@ export function createApp(doc, options = {}) {
     state.destroyed = true;
     state.generation++;
     navigation?.removeEventListener("hashchange", hashChanged);
-    timers.clearInterval(state.interval);
-    timers.clearTimeout(state.previewTimer);
+    doc.removeEventListener?.("visibilitychange", onVisibilityChange);
+    pauseBackgroundLoops();
     clearPreview();
   }
 
@@ -776,10 +1036,12 @@ export function createApp(doc, options = {}) {
 
 if (typeof document !== "undefined") {
   let storage; try { storage = window.localStorage; } catch {}
+  const tauriCore = window.__TAURI__?.core;
   const app = createApp(document, {
     storage,
     navigation: window,
     languages: navigator.languages ?? [navigator.language],
+    ...(tauriCore?.invoke ? {fetch: createTauriFetcher(tauriCore), tauriCore} : {}),
   });
   void app.init();
   window.addEventListener("pagehide", () => app.destroy(), {once: true});

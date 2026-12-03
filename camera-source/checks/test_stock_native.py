@@ -3,7 +3,6 @@ import ctypes as C
 import json
 import math
 import mmap
-import pathlib
 import struct
 import subprocess
 import sys
@@ -12,10 +11,19 @@ import unittest
 import test_ipc as ipc
 import test_camera as camera
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'pc-studio'))
-from stock import (StockRecord, STOCK_BYTES, EYE_WIRE, read_eye, read_stock, CaptureContext,
-                    CaptureContextUnavailable, read_capture_context)
-from discovery import DISCOVER, discover_cameras, discover_sources
+from protocol_client import (
+    CaptureContext,
+    CaptureContextUnavailable,
+    DISCOVER,
+    EYE_WIRE,
+    STOCK_BYTES,
+    StockRecord,
+    discover_cameras,
+    discover_sources,
+    read_capture_context,
+    read_eye,
+    read_stock,
+)
 
 Record = C.c_ubyte * STOCK_BYTES
 LIB = C.CDLL(str(ipc.BUILD / 'stock_test.dll'))
@@ -192,6 +200,65 @@ class StockNativeTests(ipc.IPCTests):
         self.assertEqual(self.submit(source, stock(session=source.session ^ 1)), 6)
         source.stop()
         self.assertEqual(self.submit(source, stock(session=source.session)), 5)
+
+    def test_stock_fast_reconnect_reaps_closed_client_and_drains_burst(self):
+        rt = self.runtime(); source = rt.source()
+        first = self.labels(rt)
+        first_sub = rt.module.probe()['stock_subscription']
+        first.close()
+        second = rt.connect(b'LABELS\n', wait_subscription=False)
+        ipc.wait(lambda: rt.module.probe()['stock_subscription'] > first_sub)
+        for seq in range(1, 5):
+            self.assertEqual(self.submit(source, stock(seq=seq, session=source.session)), 0)
+        seqs = [read_stock(second).label_seq for _ in range(4)]
+        self.assertEqual(seqs, [1, 2, 3, 4])
+
+    def test_stock_duplicate_subscriber_rejected_while_incumbent_healthy(self):
+        rt = self.runtime(); source = rt.source()
+        incumbent = self.labels(rt)
+        incumbent_sub = rt.module.probe()['stock_subscription']
+        duplicate = rt.connect(b'LABELS\n', wait_subscription=False)
+        self.assertEqual(duplicate.recv(1), b'')
+        self.assertEqual(rt.module.probe()['stock_subscription'], incumbent_sub)
+        self.assertEqual(self.submit(source, stock(seq=7, session=source.session)), 0)
+        self.assertEqual(read_stock(incumbent).label_seq, 7)
+
+    def test_stock_eyes_fast_reconnect_and_stalled_handshake_isolation(self):
+        rt = self.runtime(daemon=False)
+        rt.launch('results-on', 'eyes-on')
+        source = rt.source()
+        labels = self.labels(rt)
+        stalled = rt.connect(b'', wait_subscription=False)
+        self.assertIsNotNone(stalled)
+        for seq in range(1, 5):
+            self.assertEqual(self.submit(source, stock(seq=seq, session=source.session)), 0)
+        self.assertEqual([read_stock(labels).label_seq for _ in range(4)], [1, 2, 3, 4])
+        submit_eye = source.module.lib.ptj_submit_eye
+        submit_eye.argtypes = [C.c_void_p, C.c_void_p]
+        eye1 = rt.connect(b'EYES\n', wait_subscription=False, stream=1)
+        raw = EYE_WIRE.pack(b'PSE1', 1, 64, EYE_WIRE.size, 7, 0, 0, 1, 100, 101, 1000, *([.25] * 64))
+        ipc.wait(lambda: submit_eye(source.handle, C.create_string_buffer(raw)) == 0)
+        self.assertEqual(read_eye(eye1).sequence, 1)
+        def eye_sub():
+            try:
+                return json.loads((rt.module.root / 'ipc-daemon-status.json').read_text())['eye_subscription']
+            except (OSError, ValueError, KeyError):
+                return 0
+        eye1_sub = [0]
+        def capture_eye1_sub():
+            v = eye_sub()
+            if v > 0:
+                eye1_sub[0] = v
+                return True
+            return False
+        ipc.wait(capture_eye1_sub)
+        eye1.close()
+        eye2 = rt.connect(b'EYES\n', wait_subscription=False, stream=1)
+        ipc.wait(lambda: eye_sub() > eye1_sub[0])
+        for seq in range(2, 6):
+            pkt = EYE_WIRE.pack(b'PSE1', 1, 64, EYE_WIRE.size, 7, 0, 0, seq, 100 + seq, 101 + seq, 1000 + seq, *([.25] * 64))
+            ipc.wait(lambda pkt=pkt: submit_eye(source.handle, C.create_string_buffer(pkt)) == 0)
+        self.assertEqual([read_eye(eye2).sequence for _ in range(4)], [2, 3, 4, 5])
 
     def test_stock_session_replacement_does_not_accept_old_record(self):
         old_rt = self.runtime(); old = old_rt.source(); self.labels(old_rt)
