@@ -2,6 +2,22 @@
 
 English | [简体中文](CHANGELOG_zh.md)
 
+## [Unreleased]
+
+### Features
+- **Mouth camera IR LED switch for external mouth trackers**: `picoet.sh mouthled-off` keeps the PICO mouth camera's IR LEDs dark while eye tracking and the eye LEDs keep working; `picoet.sh mouthled-on` restores them. External IR mouth trackers (Cymple, Project Babble and its clones) see the flashing PICO illumination and turn it into phantom mouth movement. Turning off mouth expression inference does not stop the camera, and turning off Face Tracking in PICO settings also stops eye expressions, so neither helps.
+- `picoet.sh status` shows `mouthled=` and the brightness requested and applied at the last camera open.
+
+### Design Rationale
+- The stock `PvrEyeCameraBase::setFaceLedBrightness` (`libpxreyetrackingcamera.so`) only stores the mouth LED brightness; `writeLedNode` writes it to the AW210xx LED driver registers `0x46`–`0x48` on every camera open. The payload hooks this exported setter by symbol and passes `0` while the switch is off. The eye LEDs use registers `0x49`–`0x4e` and are never touched.
+- `mouthled-off` also writes `0` to those registers at once, so no service restart or re-wear is needed. `mouthled-on` never raises LED output from the shell: the stock brightness returns from the service at the next camera open.
+- The hook is optional and isolated: it is guarded by the FNV-1a64 hash of `libpxreyetrackingcamera.so` (`0x6A82C9CA3F940755`), and any failure is logged and leaves stock LED behaviour and every other hook intact. With the setting absent or `on`, the stock value passes through unchanged.
+
+### Notes & Caveats
+- The setting lives in `/data/local/tmp/picoet-mouthled` (`on`/`off`, default `on`), is read at every camera open, and is removed on uninstall.
+- While the LEDs are off, the mouth camera image is dark: PICO mouth expressions, PC Studio whole-mouth tracking and the LAN mouth stream do not work.
+- Verified on a PICO 4 Pro with PICO OS 5.13.3S (its eye-tracking service and plugin libraries match the supported 5.13.7 SHA-256 hashes): brightness requested `64`, applied `0` after re-wear; mouth IR dark; eye tracking unaffected. The camera library hash was taken on 5.13.3S and still needs checking on 5.13.7; on a mismatch the hook is skipped and logged.
+
 ## [2.9.0] - 2026-12-06
 
 ### Features

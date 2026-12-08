@@ -2,6 +2,22 @@
 
 [English](CHANGELOG.md) | 简体中文
 
+## [未发布]
+
+### 新增
+- **面向外置嘴部追踪器的嘴部相机红外补光开关**：`picoet.sh mouthled-off` 关闭 PICO 嘴部相机的红外补光，眼动追踪与眼部补光照常工作；`picoet.sh mouthled-on` 恢复补光。外置红外嘴部追踪器（Cymple、Project Babble 及其仿制品）会拍到 PICO 补光的闪烁并误识别为嘴部动作。关闭嘴部表情推理不会关闭相机，而在 PICO 系统设置中关闭「表情模拟」会连眼部表情一起停用，二者都无法解决该问题。
+- `picoet.sh status` 显示 `mouthled=` 以及上一次打开相机时请求与实际写入的亮度。
+
+### 设计说明
+- 原厂 `PvrEyeCameraBase::setFaceLedBrightness`（`libpxreyetrackingcamera.so`）只保存嘴部补光亮度，`writeLedNode` 在每次打开相机时把它写入 AW210xx 补光驱动寄存器 `0x46`–`0x48`。载荷按导出符号 hook 该函数，开关关闭时改为传入 `0`。眼部补光使用寄存器 `0x49`–`0x4e`，不会被改动。
+- `mouthled-off` 同时立即向上述寄存器写入 `0`，无需重启服务或重新佩戴。`mouthled-on` 不会从 shell 提高补光输出，原厂亮度会在下一次打开相机时由服务恢复。
+- 该 hook 可选且相互隔离：以 `libpxreyetrackingcamera.so` 的 FNV-1a64 哈希（`0x6A82C9CA3F940755`）作守卫，任何失败只会记录日志，原厂补光行为与其他 hook 均不受影响。设置文件不存在或为 `on` 时原样透传原厂数值。
+
+### 注意事项
+- 设置保存在 `/data/local/tmp/picoet-mouthled`（`on`/`off`，默认 `on`），每次打开相机时读取，卸载时删除。
+- 补光关闭期间嘴部相机画面是暗的：PICO 原厂嘴部表情、PC Studio 整嘴追踪与局域网嘴部画面都无法使用。
+- 已在 PICO 4 Pro、PICO OS 5.13.3S 上验证（其眼动服务与插件库的 SHA-256 与受支持的 5.13.7 一致）：重新佩戴后请求亮度 `64`、实际写入 `0`，嘴部红外熄灭，眼动追踪不受影响。相机库哈希取自 5.13.3S，尚需在 5.13.7 上确认；不一致时 hook 会被跳过并记录日志。
+
 ## [2.9.0] - 2026-12-06
 
 ### 新增

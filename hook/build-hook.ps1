@@ -93,7 +93,7 @@ if ($payDyn -notmatch 'liblog\.so') { throw 'payload does not link liblog.so (Sh
 
 $syms = & $readelf --dyn-syms $payload | Out-String
 foreach ($s in @('picoet_hook_marker', 'picoet_gate_calls', 'picoet_gate_installed',
-                 'picoet_plugin_base', 'picoet_dual_installed')) {
+                 'picoet_plugin_base', 'picoet_dual_installed', 'picoet_mouthled_installed')) {
     if ($syms -notmatch $s) { throw "payload does not export $s" }
 }
 $all = & $readelf -s $payload | Out-String

@@ -202,6 +202,20 @@ PICO 原厂固件在表情神经网络输出之后内置了多层后处理（眉
 
 </details>
 
+<details>
+<summary><strong>外置红外面捕出现嘴部误动作</strong></summary>
+
+外置红外嘴部追踪器（Cymple、Project Babble 及其仿制品）可能拍到 PICO 嘴部相机红外补光在嘴唇和鼻尖上的闪烁，其模型会把闪烁识别为嘴部动作。关闭嘴部表情推理并不会关闭相机，而在 PICO 系统设置中关闭「表情模拟」会连眼部表情一起停用。此时可以只关闭嘴部红外补光：
+
+```sh
+sh /data/adb/modules/picoet-enhance/picoet.sh mouthled-off
+sh /data/adb/modules/picoet-enhance/picoet.sh mouthled-on
+```
+
+`mouthled-off` 立即把嘴部补光亮度设为 0，并在之后每次打开相机时保持为 0；眼动追踪与眼部补光不受影响，也不会重启追踪服务。`mouthled-on` 在下一次打开相机时恢复原厂亮度（摘下头显再戴上即可）。该设置在重启和升级后保留。补光关闭期间嘴部相机画面是暗的，PICO 原厂嘴部表情、PC Studio 整嘴追踪以及局域网嘴部画面都无法使用，请改由外置追踪器提供嘴部数据。
+
+</details>
+
 ---
 
 ## 命令行与进阶配置

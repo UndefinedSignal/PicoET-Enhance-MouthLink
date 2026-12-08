@@ -48,6 +48,7 @@ Technical reference for the installed Magisk module at `/data/adb/modules/picoet
 | `/data/local/tmp/picoet-independent-eyes` | Optional startup-only independent per-eye expressions flag (`1`/`0` or `on`/`off`; default `1`; survives upgrades) |
 | `/data/local/tmp/picoet-eye-tracking` | Optional startup-only eye expression inference flag (`1`/`0` or `on`/`off`; default `1`; `0` skips eye expression inference with `effective_eye_hz=0` while keeping gaze/pupil tracking intact; survives upgrades) |
 | `/data/local/tmp/picoet-mouth-tracking` | Optional startup-only mouth expression inference flag (`1`/`0` or `on`/`off`; default `1`; `0` skips mouth inference completely with `effective_mouth_hz=0`; survives upgrades) |
+| `/data/local/tmp/picoet-mouthled` | Optional mouth camera IR LED switch (`on`/`off`; default `on`; read by the payload at every camera open; `off` keeps the mouth LED brightness at 0 while eye LEDs stay stock; survives upgrades) |
 | `/data/local/tmp/picoet-npu-profile` | Optional startup-only SNPE NPU performance profile (`0..8` or name; default `low_balanced`/`8`, stock `low_power_saver`/`6`; survives upgrades) |
 | `/data/local/tmp/picoet-postprocessing.conf` | Saved 44-parameter post-processing config (`version=1`, `key=value`, max 16 KiB; read once at payload startup; survives upgrades) |
 | `/data/local/tmp/picoet-hook.log` | Payload runtime log |
@@ -70,6 +71,8 @@ sh "$MOD/picoet.sh" off               # restore stock service without injection
 sh "$MOD/picoet.sh" toggle            # dual -> off when ready, otherwise enables dual
 sh "$MOD/picoet.sh" reload-processing # validate config & restart if enhanced and idle (no --force)
 sh "$MOD/picoet.sh" apply-module      # validate stdin module draft, save params/mode, and restart if idle (no --force)
+sh "$MOD/picoet.sh" mouthled-off      # mouth camera IR LEDs off now and on every camera open (no restart)
+sh "$MOD/picoet.sh" mouthled-on       # stock mouth LED brightness from the next camera open
 
 # Post-processing & module config helper
 "$MOD/bin/picoet-config" read|check|write|defaults|balanced|responsive|raw|module-read|module-check|module-write

@@ -202,6 +202,20 @@ Official VRCFaceTracking uses fixed 10 ms sleeps, which Windows 11 often stretch
 
 </details>
 
+<details>
+<summary><strong>An external IR mouth tracker shows phantom mouth movement</strong></summary>
+
+An external IR mouth tracker (Cymple, Project Babble and its clones) can see the PICO mouth camera's IR LEDs flashing on the lips and nose, and its model turns the flashing into phantom mouth movement. Turning off mouth expression inference does not stop the camera, and turning off Face Tracking in PICO settings also stops the eye expressions. Turn off only the mouth IR LEDs instead:
+
+```sh
+sh /data/adb/modules/picoet-enhance/picoet.sh mouthled-off
+sh /data/adb/modules/picoet-enhance/picoet.sh mouthled-on
+```
+
+`mouthled-off` sets the mouth LED brightness to 0 at once and keeps it there on every later camera open. Eye tracking and the eye LEDs are not touched, and tracking is not restarted. `mouthled-on` restores the stock brightness at the next camera open (take the headset off and put it on again). The setting survives reboots and upgrades. While the LEDs are off, the mouth camera image is dark, so PICO mouth expressions, PC Studio whole-mouth tracking and the LAN mouth stream will not work; take the mouth from the external tracker instead.
+
+</details>
+
 ---
 
 ## CLI & Advanced Controls

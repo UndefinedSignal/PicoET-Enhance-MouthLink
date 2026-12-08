@@ -48,6 +48,7 @@
 | `/data/local/tmp/picoet-independent-eyes` | 可选的启动期左右眼独立表情开关（`1`/`0` 或 `on`/`off`，默认 `1`，升级保留） |
 | `/data/local/tmp/picoet-eye-tracking` | 可选的启动期眼部表情推理开关（`1`/`0` 或 `on`/`off`，默认 `1`；设为 `0` 时完全跳过眼部表情推理，`effective_eye_hz=0`，不影响视线与瞳孔，升级保留） |
 | `/data/local/tmp/picoet-mouth-tracking` | 可选的启动期嘴部模型推理开关（`1`/`0` 或 `on`/`off`，默认 `1`；设为 `0` 时完全跳过嘴部推理，`effective_mouth_hz=0`，升级保留） |
+| `/data/local/tmp/picoet-mouthled` | 可选的嘴部相机红外补光开关（`on`/`off`，默认 `on`；载荷在每次打开相机时读取；`off` 将嘴部补光亮度保持为 0，眼部补光保持原厂；升级保留） |
 | `/data/local/tmp/picoet-npu-profile` | 可选的启动期 SNPE NPU 性能挡位（`0..8` 或挡位名，默认 `low_balanced`/`8`，原厂为 `low_power_saver`/`6`，升级保留） |
 | `/data/local/tmp/picoet-postprocessing.conf` | 已保存的 44 参数后处理配置（`version=1`、`key=value`，上限 16 KiB；载荷启动时读取一次，升级保留） |
 | `/data/local/tmp/picoet-hook.log` | 注入载荷运行日志 |
@@ -70,6 +71,8 @@ sh "$MOD/picoet.sh" off               # 恢复未注入的原厂服务
 sh "$MOD/picoet.sh" toggle            # ready 时切 off，否则尝试开启 dual
 sh "$MOD/picoet.sh" reload-processing # 校验配置并在增强已开启且空闲时重启加载（不接受 --force）
 sh "$MOD/picoet.sh" apply-module      # 校验 stdin 模块草稿、保存参数/模式并在空闲时重启（不接受 --force）
+sh "$MOD/picoet.sh" mouthled-off      # 立即关闭嘴部相机红外补光，之后每次打开相机均保持关闭（无需重启）
+sh "$MOD/picoet.sh" mouthled-on       # 从下一次打开相机起恢复原厂嘴部补光亮度
 
 # 后处理与模块配置工具
 "$MOD/bin/picoet-config" read|check|write|defaults|balanced|responsive|raw|module-read|module-check|module-write

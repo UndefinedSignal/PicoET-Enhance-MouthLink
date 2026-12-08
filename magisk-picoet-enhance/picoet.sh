@@ -3,6 +3,7 @@
 #
 #   picoet.sh status
 #   picoet.sh off|dual|toggle    [--force]      (on is accepted as a synonym for dual)
+#   picoet.sh mouthled-off|mouthled-on          # mouth camera IR LEDs, no restart
 #   picoet.sh ensure              # (internal) inject into the running service if needed
 #
 # The enhancement lives only in the eye-tracking service's memory: bin/picoet-inject
@@ -18,6 +19,9 @@
 #       targets, capped at 90; defaults 90/90, mouth clamped to eye. Restart needed.
 #   /data/local/tmp/picoet-npu-profile : startup-only SNPE PerformanceProfile_t
 #       (0..8 or name, default low_balanced=8, stock low_power_saver=6). Restart needed.
+#   /data/local/tmp/picoet-mouthled : on|off (default on), mouth camera IR LEDs. Read by the
+#       payload at every camera open; off keeps the face LED brightness at 0 (eye LEDs unchanged),
+#       for use with an external mouth tracker whose camera sees the flashing.
 
 # Magisk may invoke ./action.sh; the injector requires an absolute payload path.
 MODDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
@@ -25,6 +29,9 @@ BIN=$MODDIR/bin/picoet-inject
 LIB=$MODDIR/lib/libpicoet_hook.so
 MODE_FILE=/data/local/tmp/picoet-mode
 GATE_FILE=/data/local/tmp/picoet-gate
+MOUTHLED_FILE=/data/local/tmp/picoet-mouthled
+# AW210xx LED driver node written by the stock camera library; 0x46-0x48 = face LEDs, 0x45 = update.
+LED_REG=/sys/bus/i2c/drivers/aw210xx_led/2-0020/leds/aw210xx_led/reg
 STATE_DIR=/data/adb/picoet-enhance
 RUNTIME_DIR=/data/local/tmp/picoet-runtime
 RECOVERY_USED=$STATE_DIR/recovery.used
@@ -49,6 +56,7 @@ sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 # Install/boot initializes dual/on; unexpected runtime mode reads still fail closed.
 saved_mode() { value=$("$BIN" --read-file "$MODE_FILE" 2>/dev/null); case "$value" in off|dual) echo "$value" ;; *) echo off ;; esac; }
 saved_gate() { value=$("$BIN" --read-file "$GATE_FILE" 2>/dev/null); case "$value" in on|off) echo "$value" ;; *) echo on ;; esac; }
+saved_mouthled() { value=$("$BIN" --read-file "$MOUTHLED_FILE" 2>/dev/null); case "$value" in on|off) echo "$value" ;; *) echo on ;; esac; }
 clients() { dumpsys -t 1 "$SERVICE" 2>/dev/null | grep -E 'There is [1-9][0-9]* clients'; }
 service_pid() {
     p=$(pidof "$SERVICE")
@@ -514,8 +522,8 @@ restart_and_inject() {
 
 MODE=$1
 case "$MODE" in
-    status|module-status|boot|ensure|off|dual|on|toggle|reload-processing|apply-module) ;;
-    *) echo "usage: $0 status | module-status | off|dual|on|toggle [--force] | reload-processing | apply-module | ensure"; exit 2 ;;
+    status|module-status|boot|ensure|off|dual|on|toggle|reload-processing|apply-module|mouthled-on|mouthled-off) ;;
+    *) echo "usage: $0 status | module-status | off|dual|on|toggle [--force] | reload-processing | apply-module | mouthled-on|mouthled-off | ensure"; exit 2 ;;
 esac
 # `on` is the companion-property spelling; normalize it to the saved `dual` mode.
 [ "$MODE" = on ] && MODE=dual
@@ -536,7 +544,9 @@ case "$MODE" in
         exit 0 ;;
     status)
         runtime_snapshot
-        echo "saved_mode=$(saved_mode) saved_gate=$(saved_gate) injected=$MAPPED service_pid=${RUN_PID:-none} phase=$PHASE applied_mode=$APPLIED_MODE applied_gate=$APPLIED_GATE effective_independent_eyes=$EFFECTIVE_INDEPENDENT_EYES effective_eye_tracking=$EFFECTIVE_EYE_TRACKING effective_mouth_tracking=$EFFECTIVE_MOUTH_TRACKING effective_eye_hz=$EFFECTIVE_EYE_HZ effective_mouth_hz=$EFFECTIVE_MOUTH_HZ effective_npu_profile=$EFFECTIVE_NPU_PROFILE externalfunc=$(getprop ro.pxr.externalfunc)"
+        echo "saved_mode=$(saved_mode) saved_gate=$(saved_gate) injected=$MAPPED service_pid=${RUN_PID:-none} phase=$PHASE applied_mode=$APPLIED_MODE applied_gate=$APPLIED_GATE effective_independent_eyes=$EFFECTIVE_INDEPENDENT_EYES effective_eye_tracking=$EFFECTIVE_EYE_TRACKING effective_mouth_tracking=$EFFECTIVE_MOUTH_TRACKING effective_eye_hz=$EFFECTIVE_EYE_HZ effective_mouth_hz=$EFFECTIVE_MOUTH_HZ effective_npu_profile=$EFFECTIVE_NPU_PROFILE mouthled=$(saved_mouthled) externalfunc=$(getprop ro.pxr.externalfunc)"
+        led_state=$("$BIN" --read-file "$RUNTIME_DIR/mouthled" 2>/dev/null | tr '\n' ' ')
+        [ -n "$led_state" ] && echo "mouthled_last_camera_open: $led_state"
         [ -f "$BLOCKED" ] && echo "automatic_injection_blocked=$(cat "$BLOCKED")"
         if [ -f "$PLOG" ]; then
             echo "log_tail:"
@@ -570,6 +580,26 @@ case "$MODE" in
     ensure)
         inject_now
         exit $? ;;
+    mouthled-on|mouthled-off)
+        ML=off
+        [ "$MODE" = mouthled-on ] && ML=on
+        "$BIN" --save-mouthled "$ML" || die "cannot save mouth IR setting"
+        if [ "$ML" = off ]; then
+            # Brightness 0 is always safe and takes effect now; the payload keeps it at 0
+            # on every later camera open. Eye LED registers (0x49-0x4e) are not touched.
+            if [ -w "$LED_REG" ]; then
+                for r in 0x46 0x47 0x48; do printf '%s 0x00' "$r" > "$LED_REG" || log "mouth IR: register $r write failed"; done
+                printf '0x45 0x00' > "$LED_REG" || log "mouth IR: update register write failed"
+            else
+                log "mouth IR: LED node $LED_REG not writable; applies at the next camera open"
+            fi
+            log "mouth IR off"
+        else
+            # Never raise LED output from the shell: the stock brightness comes back from the
+            # service at the next camera open (take the headset off and put it on again).
+            log "mouth IR on: stock brightness returns at the next camera open (take the headset off and on)"
+        fi
+        exit 0 ;;
     off|dual|toggle|reload-processing|apply-module)
         FORCE=0
         ALLOW_FORCE=1
