@@ -4,12 +4,13 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const APP_VERSION: &str = env!("PICOET_STUDIO_VERSION");
-pub const GITHUB_REPO: &str = "WolalaQAQ/PicoET-Enhance";
+// Fork: updates come from this fork's releases, so following an update keeps the mouth IR switch.
+pub const GITHUB_REPO: &str = "UndefinedSignal/PicoET-Enhance-MouthLink";
 pub const RELEASES_LATEST_API: &str =
-    "https://api.github.com/repos/WolalaQAQ/PicoET-Enhance/releases/latest";
+    "https://api.github.com/repos/UndefinedSignal/PicoET-Enhance-MouthLink/releases/latest";
 pub const RELEASES_LIST_API: &str =
-    "https://api.github.com/repos/WolalaQAQ/PicoET-Enhance/releases?per_page=30";
-pub const RELEASES_PAGE_URL: &str = "https://github.com/WolalaQAQ/PicoET-Enhance/releases";
+    "https://api.github.com/repos/UndefinedSignal/PicoET-Enhance-MouthLink/releases?per_page=30";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/UndefinedSignal/PicoET-Enhance-MouthLink/releases";
 const MAX_RELEASE_BODY_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_RELEASE_PAGES: usize = 5;
 const TOTAL_UPDATE_CHECK_BUDGET: Duration = Duration::from_secs(10);

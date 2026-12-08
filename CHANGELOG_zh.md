@@ -2,7 +2,10 @@
 
 [English](CHANGELOG.md) | 简体中文
 
-## [未发布]
+## [2.9.0-led1] - 2026-12-08
+
+分支版本（PicoET-Enhance-MouthLink，`mouthled` 分支）：上游 2.9.0 加上下述嘴部相机红外补光开关，不含 `mouthlink` 分支的头显端 MouthLink 原始画面推流。
+
 
 ### 新增
 - **面向外置嘴部追踪器的嘴部相机红外补光开关**：`picoet.sh mouthled-off` 关闭 PICO 嘴部相机的红外补光，眼动追踪与眼部补光照常工作；`picoet.sh mouthled-on` 恢复补光。外置红外嘴部追踪器（Cymple、Project Babble 及其仿制品）会拍到 PICO 补光的闪烁并误识别为嘴部动作。关闭嘴部表情推理不会关闭相机，而在 PICO 系统设置中关闭「表情模拟」会连眼部表情一起停用，二者都无法解决该问题。

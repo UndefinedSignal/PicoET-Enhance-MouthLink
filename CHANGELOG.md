@@ -2,7 +2,10 @@
 
 English | [简体中文](CHANGELOG_zh.md)
 
-## [Unreleased]
+## [2.9.0-led1] - 2026-12-08
+
+Fork release (PicoET-Enhance-MouthLink, branch `mouthled`): upstream 2.9.0 plus the mouth camera IR LED switch below. The headset-side MouthLink RAW stream from the `mouthlink` branch is not included.
+
 
 ### Features
 - **Mouth camera IR LED switch for external mouth trackers**: `picoet.sh mouthled-off` keeps the PICO mouth camera's IR LEDs dark while eye tracking and the eye LEDs keep working; `picoet.sh mouthled-on` restores them. External IR mouth trackers (Cymple, Project Babble and its clones) see the flashing PICO illumination and turn it into phantom mouth movement. Turning off mouth expression inference does not stop the camera, and turning off Face Tracking in PICO settings also stops eye expressions, so neither helps.

@@ -6220,7 +6220,7 @@ dependencies = [
 
 [[package]]
 name = "picoet-pc-studio"
-version = "2.9.0"
+version = "2.9.0-led1"
 dependencies = [
  "base64 0.22.1",
  "chrono",

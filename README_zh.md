@@ -1,3 +1,7 @@
+> **本仓库是 [WolalaQAQ/PicoET-Enhance](https://github.com/WolalaQAQ/PicoET-Enhance) 的分支**
+> （`mouthled` 分支，模块版本 `2.9.0-led1`）：上游 v2.9.0 加上一个开关，可为外置嘴部追踪器（Project Babble、Cymple）
+> 关闭 PICO 嘴部相机的红外补光，眼动追踪不受影响。用法见常见问题与 `picoet.sh mouthled-off`。
+
 <div align="center">
 
 # PicoET-Enhance

@@ -1,3 +1,9 @@
+> **This is a fork of [WolalaQAQ/PicoET-Enhance](https://github.com/WolalaQAQ/PicoET-Enhance)**
+> (branch `mouthled`, module version `2.9.0-led1`): upstream v2.9.0 plus one switch that keeps the
+> PICO mouth camera's IR LEDs dark for external mouth trackers (Project Babble, Cymple), with
+> eye tracking unchanged. See [the FAQ entry](#troubleshooting--faq) and `picoet.sh mouthled-off`.
+> The MouthLink RAW stream lives on the `mouthlink` branch.
+
 <div align="center">
 
 # PicoET-Enhance
